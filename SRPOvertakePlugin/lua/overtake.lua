@@ -49,12 +49,15 @@ local lastOvertakeTime = 0
 local dangerouslySlowTimer = 0
 local highestScore = 0
 local scoreSent = false
+local crashTime = -999
+local crashIsPlayer = false
+local currentSpeedMult = 1.0
 
 local lastMessage = ""
 local lastMessageTime = -999
 local messageDuration = 2.5
 
--- Per-car tracking for overtake detection (matches reference exactly)
+-- Per-car tracking for overtake detection
 local carsState = {}
 
 -- Debug
@@ -86,6 +89,11 @@ local function getMyCarId()
     local ok, result = pcall(function() return ac.getCarID(0) end)
     if ok and result then return result end
     return "unknown"
+end
+
+local function getSpeedMultiplier(speedKph)
+    local ratio = math.max(0, (speedKph - 80) / 270) -- 0 a 80km/h, 1 a 350km/h
+    return 1.0 + 4.0 * math.sqrt(ratio)              -- 1x a 80, ~5x a 350
 end
 
 ----------------------------------------------------------------------
@@ -133,20 +141,16 @@ local function startRun()
 end
 
 ----------------------------------------------------------------------
--- Main update loop (uses ac.getCarState / ac.getSimState — proven API)
+-- Main update loop
 ----------------------------------------------------------------------
 function script.update(dt)
-    -- Player car uses 1-based indexing with ac.getCarState (matches reference)
     local player = ac.getCarState(1)
     if not player then return end
 
-    -- ac.debug("player", tostring(player))
-    -- ac.debug("isAIControlled", tostring(player.isAIControlled))
-    -- ac.debug("isUserControlled", tostring(player.isUserControlled))
-    -- ac.debug("isRemote", tostring(player.isRemote))
-
     local mySpeed = player.speedKmh or 0
     local now = os.clock()
+
+    currentSpeedMult = getSpeedMultiplier(mySpeed)
 
     -- Run start/stop based on speed
     if not runActive then
@@ -174,10 +178,18 @@ function script.update(dt)
     end
 
     -- Combo decay
-    local comboFadingRate = comboDecayRate + 0.4 * math.max(0, math.min(1, (mySpeed - 80) / 120))
+    local speedRatio = math.max(0, math.min(1, (mySpeed - 80) / 170))
+    local comboFadingRate = comboDecayRate + 0.4 * (1.0 - speedRatio)
     comboMultiplier = math.max(1, comboMultiplier - dt * comboFadingRate)
 
-    -- Grow carsState array as needed (matches reference pattern)
+    -- Zera combo se ficar 3s sem ultrapassar ninguém
+    if comboMultiplier > 1.0 and (now - lastOvertakeTime) >= 3.0 then
+        comboMultiplier = 1.0
+        lastMessage = "Combo lost!"
+        lastMessageTime = now
+    end
+
+    -- Grow carsState array as needed
     local sim = ac.getSimState()
     local totalCars = sim.carsCount or 0
     while totalCars > #carsState do
@@ -186,7 +198,6 @@ function script.update(dt)
 
     local nearCount = 0
 
-    -- Iterate all cars (1-based, matches reference exactly)
     for i = 1, totalCars do
         local car = ac.getCarState(i)
         local state = carsState[i]
@@ -198,7 +209,6 @@ function script.update(dt)
             if not drivingAlong then
                 state.drivingAlong = false
 
-                -- Near miss bonus (oncoming traffic passed closely)
                 if not state.nearMiss and car.pos:closerToThan(player.pos, 3) then
                     state.nearMiss = true
                     if car.pos:closerToThan(player.pos, 2.5) then
@@ -213,28 +223,41 @@ function script.update(dt)
                 end
             end
 
-            -- Collision detection (reference uses car.collidedWith == 0)
+            -- Collision detection
             if car.collidedWith == 0 then
-                lastMessage = randomMsg(collisionMessages) .. " Run Over!"
-                lastMessageTime = now
-                if currentScore > highestScore then
-                    highestScore = math.floor(currentScore)
+                if car.isRemote then
+                    local penalty = math.floor(currentScore * 0.2)
+                    currentScore = currentScore - penalty
+                    if currentScore < 0 then currentScore = 0 end
+                    comboMultiplier = 1.0
+                    crashTime = now
+                    crashIsPlayer = true
+                    lastMessage = randomMsg(collisionMessages) .. " -" .. formatNumber(penalty) .. " pts"
+                    lastMessageTime = now
+                else
+                    -- Colisão com IA: encerra a run
+                    crashTime = now
+                    crashIsPlayer = false
+                    lastMessage = randomMsg(collisionMessages) .. " Run Over!"
+                    lastMessageTime = now
+                    if currentScore > highestScore then
+                        highestScore = math.floor(currentScore)
+                    end
+                    endRun()
+                    return
                 end
-                endRun()
-                return
             end
 
-            -- Overtake detection (exact same algorithm as reference)
+            -- Overtake detection
             if not state.overtaken and not state.collided and state.drivingAlong then
                 local posDir = (car.pos - player.pos):normalize()
                 local posDot = math.dot(posDir, car.look)
                 state.maxPosDot = math.max(state.maxPosDot, posDot)
 
                 if posDot < -0.5 and state.maxPosDot > 0.5 then
-                    -- Calculate points with distance bonus
                     local isClose = car.pos:closerToThan(player.pos, closeOvertakeDist)
                     local distMult = isClose and closeMultiplier or 1.0
-                    local points = math.ceil(basePoints * comboMultiplier * distMult)
+                    local points = math.ceil(basePoints * comboMultiplier * distMult * currentSpeedMult)
 
                     currentScore = currentScore + points
                     comboMultiplier = comboMultiplier + 1
@@ -249,7 +272,6 @@ function script.update(dt)
                 end
             end
         else
-            -- Car out of range: reset state (matches reference)
             state.maxPosDot = -1
             state.overtaken = false
             state.collided = false
@@ -268,14 +290,13 @@ end
 function script.drawUI()
     if not uiEnabled then return end
 
-    local uiState = ac.getUiState()
     local player = ac.getCarState(1)
     if not player then return end
 
     local now = os.clock()
     local mySpeed = player.speedKmh or 0
 
-    -- Fade out 3s after run ends when score is 0
+    -- Fade out 3s after run ends
     local fadeAlpha = 1.0
     if not runActive and currentScore == 0 then
         local elapsed = now - runEndTime
@@ -283,82 +304,196 @@ function script.drawUI()
         if elapsed > 2.0 then fadeAlpha = 1.0 - (elapsed - 2.0) end
     end
 
-    local boxW = 280
-    local boxH = 90
-    local boxX = 10
-    local boxY = 10
+    ------------------------------------------------------------
+    -- Layout constants
+    ------------------------------------------------------------
+    local X         = 14
+    local Y         = 14
+    local cellH     = 54
+    local gap       = 4
+    local scoreH    = 42
+    local radius    = 6
+    local bgAlpha   = 0.18
 
-    -- Background
-    ui.drawRectFilled(
-        vec2(boxX, boxY),
-        vec2(boxX + boxW, boxY + boxH),
-        rgbm(0.05, 0.05, 0.12, 0.85 * fadeAlpha), 8
-    )
+    local w3        = 72
+    local wMult     = 96
+    local totalW    = w3 * 3 + wMult + gap * 3  -- 312
 
-    -- Border (red when active, grey when idle)
-    local borderColor = runActive
-        and rgbm(0.91, 0.27, 0.38, 0.8 * fadeAlpha)
-        or rgbm(0.4, 0.4, 0.5, 0.5 * fadeAlpha)
-    ui.drawRect(vec2(boxX, boxY), vec2(boxX + boxW, boxY + boxH), borderColor, 8, 2)
+    ------------------------------------------------------------
+    -- Cores base
+    ------------------------------------------------------------
+    local white     = rgbm(1, 1, 1, fadeAlpha)
+    local dimWhite  = rgbm(1, 1, 1, 0.45 * fadeAlpha)
+    local darkBg    = rgbm(0.06, 0.06, 0.10, bgAlpha * fadeAlpha)
+    local accentBg  = rgbm(0.10, 0.10, 0.18, bgAlpha * 1.4 * fadeAlpha)
 
-    -- Score
-    ui.setCursor(vec2(boxX + 15, boxY + 8))
-    ui.pushFont(ui.Font.Title)
-    ui.textColored(formatNumber(currentScore), rgbm(1, 1, 1, fadeAlpha))
-    ui.popFont()
+    local comboColor
+    if comboMultiplier >= 8 then
+        comboColor = rgbm(1, 0.84, 0, fadeAlpha)
+    elseif comboMultiplier >= 5 then
+        comboColor = rgbm(1, 0.55, 0.1, fadeAlpha)
+    elseif comboMultiplier >= 3 then
+        comboColor = rgbm(0.4, 0.9, 1.0, fadeAlpha)
+    else
+        comboColor = rgbm(0.7, 0.7, 0.75, fadeAlpha)
+    end
 
-    ui.sameLine(0, 5)
-    ui.pushFont(ui.Font.Small)
-    ui.textColored("pts", rgbm(0.6, 0.6, 0.6, fadeAlpha))
-    ui.popFont()
+    local speedRatio = math.min(mySpeed / minSpeedKph, 1.0)
+    local speedColor
+    if speedRatio >= 1.0 then
+        local boost = math.min((mySpeed - minSpeedKph) / 120, 1.0)
+        speedColor = rgbm(0.2 + 0.8 * boost, 1.0 - 0.5 * boost, 0.3, fadeAlpha)
+    else
+        speedColor = rgbm(0.95, 0.3, 0.3, fadeAlpha)
+    end
 
-    -- Highest score
-    if highestScore > 0 and not runActive then
-        ui.setCursor(vec2(boxX + 15, boxY + 36))
+    local totalMult = comboMultiplier * currentSpeedMult
+    local multColor
+    if totalMult >= 10 then
+        multColor = rgbm(1, 0.84, 0, fadeAlpha)
+    elseif totalMult >= 5 then
+        multColor = rgbm(1, 0.55, 0.1, fadeAlpha)
+    else
+        multColor = rgbm(0.4, 0.9, 1.0, fadeAlpha)
+    end
+
+    ------------------------------------------------------------
+    -- Helper: desenha uma célula com label em cima e valor centralizado
+    ------------------------------------------------------------
+    local function drawCell(cx, cy, cw, ch, label, value, valColor, bg)
+        ui.drawRectFilled(vec2(cx, cy), vec2(cx + cw, cy + ch), bg or darkBg, radius)
+        ui.setCursor(vec2(cx + 6, cy + 5))
         ui.pushFont(ui.Font.Small)
-        ui.textColored("Best: " .. formatNumber(highestScore), rgbm(0.6, 0.6, 0.6, fadeAlpha * 0.7))
+        ui.textColored(label, dimWhite)
+        ui.popFont()
+        ui.setCursor(vec2(cx + 6, cy + 18))
+        ui.pushFont(ui.Font.Title)
+        ui.textColored(value, valColor or white)
         ui.popFont()
     end
 
-    -- Combo multiplier
-    local comboColor
-    if comboMultiplier >= 5 then
-        comboColor = rgbm(1, 0.84, 0, fadeAlpha)
-    elseif comboMultiplier >= 3 then
-        comboColor = rgbm(1, 0.5, 0, fadeAlpha)
+    ------------------------------------------------------------
+    -- Linha 1: SPEED | PROXIMITY | COMBO | MULT
+    ------------------------------------------------------------
+    local xSpeed = X
+    local xProx  = X + w3 + gap
+    local xCombo = X + w3 * 2 + gap * 2
+    local xMult  = X + w3 * 3 + gap * 3
+
+    -- SPEED: mostra velocidade em km/h
+    drawCell(xSpeed, Y, w3, cellH,
+        "SPEED",
+        string.format("x%.1f", currentSpeedMult),
+        speedColor)
+
+    -- PROXIMITY: mostra multiplicador de velocidade (ex: "x2.3")
+    drawCell(xProx, Y, w3, cellH,
+        "PROXIMITY",
+        "1x",
+        rgbm(0.7, 0.7, 0.75, fadeAlpha))
+
+    -- COMBO
+    drawCell(xCombo, Y, w3, cellH,
+        "COMBO",
+        string.format("x%.1f", comboMultiplier),
+        comboColor)
+
+    -- MULT (destaque maior)
+    drawCell(xMult, Y, wMult, cellH,
+        "MULTIPLIER",
+        string.format("x%.2f", totalMult),
+        multColor,
+        accentBg)
+
+    ui.drawRect(
+        vec2(xMult, Y),
+        vec2(xMult + wMult, Y + cellH),
+        rgbm(multColor.r, multColor.g, multColor.b, 0.35 * fadeAlpha),
+        radius, 1.5
+    )
+
+    ------------------------------------------------------------
+    -- Linha 2: SCORE (ocupa toda a largura)
+    ------------------------------------------------------------
+    local scoreY = Y + cellH + gap
+
+    local isCrash = (now - crashTime) < 1.8
+
+    local scoreBg, scoreTextColor
+    if isCrash then
+        local flashPhase = math.sin((now - crashTime) * 12)
+        local flashIntensity = math.max(0, 1.0 - (now - crashTime) / 1.8)
+        scoreBg        = rgbm(0.85 + 0.15 * flashPhase, 0.05, 0.05, (0.92 + 0.08 * flashPhase) * fadeAlpha)
+        scoreTextColor = rgbm(1, 1, 1, fadeAlpha)
     else
-        comboColor = rgbm(0.33, 0.84, 0.41, fadeAlpha)
+        scoreBg        = rgbm(0.97, 0.97, 0.97, 0.92 * fadeAlpha)
+        scoreTextColor = rgbm(0.08, 0.08, 0.12, fadeAlpha)
     end
 
-    ui.setCursor(vec2(boxX + boxW - 80, boxY + 8))
-    ui.pushFont(ui.Font.Title)
-    ui.textColored(string.format("x%.1f", comboMultiplier), comboColor)
-    ui.popFont()
+    ui.drawRectFilled(
+        vec2(X, scoreY),
+        vec2(X + totalW, scoreY + scoreH),
+        scoreBg, radius
+    )
 
-    -- Message with fade-out
-    if lastMessage and #lastMessage > 0 then
+    if isCrash then
+        ui.setCursor(vec2(X + 10, scoreY + 6))
+        ui.pushFont(ui.Font.Title)
+        ui.textColored("CRASH", rgbm(1, 1, 1, fadeAlpha))
+        ui.popFont()
+
+        if crashIsPlayer then
+            ui.setCursor(vec2(X + 90, scoreY + 12))
+            ui.pushFont(ui.Font.Main)
+            ui.textColored("-20% pts", rgbm(1, 0.9, 0.9, fadeAlpha * 0.85))
+            ui.popFont()
+        end
+    else
+        ui.setCursor(vec2(X + 12, scoreY + 4))
+        ui.pushFont(ui.Font.Title)
+        ui.textColored(formatNumber(currentScore), scoreTextColor)
+        ui.popFont()
+
+        ui.setCursor(vec2(X + totalW - 36, scoreY + scoreH - 18))
+        ui.pushFont(ui.Font.Small)
+        ui.textColored("pts", rgbm(0.4, 0.4, 0.45, fadeAlpha))
+        ui.popFont()
+
+        if highestScore > 0 and not runActive then
+            ui.setCursor(vec2(X + 12, scoreY + scoreH - 16))
+            ui.pushFont(ui.Font.Small)
+            ui.textColored("best " .. formatNumber(highestScore), rgbm(0.45, 0.45, 0.5, fadeAlpha * 0.7))
+            ui.popFont()
+        end
+    end
+
+    ------------------------------------------------------------
+    -- Mensagem flutuante
+    ------------------------------------------------------------
+    if lastMessage and #lastMessage > 0 and not isCrash then
         local elapsed = now - lastMessageTime
         if elapsed < messageDuration then
             local alpha = fadeAlpha
             if elapsed > messageDuration - 0.5 then
                 alpha = alpha * (messageDuration - elapsed) / 0.5
             end
-            ui.setCursor(vec2(boxX + 15, boxY + 52))
+            local msgY = Y - 28 + math.sin(elapsed * 3) * 2
+            ui.setCursor(vec2(X + 4, msgY))
             ui.pushFont(ui.Font.Main)
             ui.textColored(lastMessage, rgbm(1, 1, 1, alpha))
             ui.popFont()
         end
     end
 
-    -- Speed indicator bar at bottom
-    local speedRatio = math.min(mySpeed / minSpeedKph, 1.0)
-    local barY = boxY + boxH - 6
-    local barW = (boxW - 4) * speedRatio
+    ------------------------------------------------------------
+    -- Barra de velocidade na base do score box
+    ------------------------------------------------------------
+    local barY = scoreY + scoreH - 4
+    local barW = (totalW - 4) * speedRatio
     local barColor = speedRatio >= 1.0
-        and rgbm(0.33, 0.84, 0.41, 0.8 * fadeAlpha)
-        or rgbm(0.91, 0.27, 0.38, 0.5 * fadeAlpha)
-
-    ui.drawRectFilled(vec2(boxX + 2, barY), vec2(boxX + 2 + barW, barY + 4), barColor, 2)
+        and rgbm(0.33, 0.9, 0.45, 0.7 * fadeAlpha)
+        or  rgbm(0.95, 0.3, 0.3, 0.5 * fadeAlpha)
+    ui.drawRectFilled(vec2(X + 2, barY), vec2(X + 2 + barW, barY + 4), barColor, 2)
 end
 
 ----------------------------------------------------------------------

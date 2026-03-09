@@ -42,19 +42,19 @@ public class SRPOvertakeController : ControllerBase
         sb.AppendLine("<h1>🏆 Best Scores per Car</h1>");
         sb.AppendLine("<p class='subtitle'>Melhor pontuação de cada jogador em cada carro</p>");
 
-        // Group by car for visual separation
-        var byCar = entries.GroupBy(e => e.Car).OrderByDescending(g => g.Max(e => e.Score));
-
-        foreach (var group in byCar)
+        if (!entries.Any())
         {
-            sb.AppendLine($"<h2 class='car-header'>🚗 {System.Net.WebUtility.HtmlEncode(group.Key)}</h2>");
+            sb.AppendLine("<div class='empty'>Nenhuma pontuação ainda. Começa a dirigir!</div>");
+        }
+        else
+        {
             sb.AppendLine("<table>");
-            sb.AppendLine("<tr><th>#</th><th>Jogador</th><th>Pontuação</th><th>Max Combo</th><th>Data</th></tr>");
+            sb.AppendLine("<tr><th>#</th><th>Jogador</th><th>Carro</th><th>Pontuação</th><th>Max Combo</th><th>Data</th></tr>");
 
-            var carEntries = group.OrderByDescending(e => e.Score).ToList();
-            for (int i = 0; i < carEntries.Count; i++)
+            var allEntries = entries.OrderByDescending(e => e.Score).ToList();
+            for (int i = 0; i < allEntries.Count; i++)
             {
-                var e = carEntries[i];
+                var e = allEntries[i];
                 var rankClass = (i + 1) switch
                 {
                     1 => "rank rank-1",
@@ -65,6 +65,7 @@ public class SRPOvertakeController : ControllerBase
                 sb.AppendLine($"<tr>");
                 sb.AppendLine($"  <td class='{rankClass}'>{i + 1}</td>");
                 sb.AppendLine($"  <td class='player-name'>{System.Net.WebUtility.HtmlEncode(e.Name)}</td>");
+                sb.AppendLine($"  <td class='car-name'>🚗 {System.Net.WebUtility.HtmlEncode(e.Car)}</td>");
                 sb.AppendLine($"  <td class='score'>{e.Score:N0}</td>");
                 sb.AppendLine($"  <td class='combo'>x{e.MaxCombo:F1}</td>");
                 sb.AppendLine($"  <td class='time'>{e.Timestamp:dd/MM/yyyy HH:mm}</td>");
@@ -72,11 +73,6 @@ public class SRPOvertakeController : ControllerBase
             }
 
             sb.AppendLine("</table>");
-        }
-
-        if (!entries.Any())
-        {
-            sb.AppendLine("<div class='empty'>Nenhuma pontuação ainda. Começa a dirigir!</div>");
         }
 
         sb.AppendLine("</div></body></html>");
@@ -184,7 +180,6 @@ public class SRPOvertakeController : ControllerBase
         sb.AppendLine(".container { max-width: 1100px; margin: 0 auto; padding: 20px; }");
         sb.AppendLine("h1 { text-align: center; color: #e94560; text-shadow: 0 0 10px rgba(233,69,96,0.5); font-size: 2em; margin: 20px 0 6px; }");
         sb.AppendLine(".subtitle { text-align: center; color: #888; margin-bottom: 30px; font-size: 0.95em; }");
-        sb.AppendLine("h2.car-header { color: #e9a046; margin: 30px 0 10px; font-size: 1.2em; border-left: 4px solid #e9a046; padding-left: 10px; }");
         sb.AppendLine("table { width: 100%; border-collapse: collapse; margin-bottom: 10px; }");
         sb.AppendLine("th { background: #16213e; color: #e94560; padding: 10px 14px; text-align: left; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; }");
         sb.AppendLine("td { padding: 9px 14px; border-bottom: 1px solid #1e2a45; font-size: 14px; }");
@@ -197,6 +192,7 @@ public class SRPOvertakeController : ControllerBase
         sb.AppendLine(".combo { color: #53d769; }");
         sb.AppendLine(".time { color: #777; font-size: 12px; }");
         sb.AppendLine(".player-name { font-weight: 600; }");
+        sb.AppendLine(".car-name { color: #e9a046; }");
         sb.AppendLine(".attempt-num { color: #666; }");
         sb.AppendLine("/* Nav */");
         sb.AppendLine("nav { background: #0f172a; padding: 12px 24px; display: flex; gap: 20px; align-items: center; border-bottom: 2px solid #e94560; }");
@@ -207,9 +203,9 @@ public class SRPOvertakeController : ControllerBase
         sb.AppendLine("/* Player sections */");
         sb.AppendLine(".player-section { background: #16213e; border-radius: 10px; margin-bottom: 24px; overflow: hidden; border: 1px solid #1e2a45; }");
         sb.AppendLine(".player-header { background: #0f172a; padding: 14px 20px; font-weight: bold; font-size: 1.1em; color: #e9a046; border-bottom: 1px solid #1e2a45; }");
-        sb.AppendLine(".player-body { display: flex; gap: 0; flex-wrap: wrap; }");
-        sb.AppendLine(".history-block { flex: 1; min-width: 320px; padding: 16px; border-right: 1px solid #1e2a45; }");
-        sb.AppendLine(".history-block:last-child { border-right: none; }");
+        sb.AppendLine(".player-body { display: flex; flex-direction: column; }");
+        sb.AppendLine(".history-block { width: 100%; padding: 16px; border-bottom: 1px solid #1e2a45; }");
+        sb.AppendLine(".history-block:last-child { border-bottom: none; }");
         sb.AppendLine(".history-block h3 { color: #e94560; font-size: 0.95em; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; }");
         sb.AppendLine(".table-scroll { max-height: 400px; overflow-y: auto; }");
         sb.AppendLine(".no-data { color: #555; font-style: italic; padding: 10px 0; }");
