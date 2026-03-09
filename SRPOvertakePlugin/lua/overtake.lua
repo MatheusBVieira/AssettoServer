@@ -140,6 +140,11 @@ function script.update(dt)
     local player = ac.getCarState(1)
     if not player then return end
 
+    -- ac.debug("player", tostring(player))
+    -- ac.debug("isAIControlled", tostring(player.isAIControlled))
+    -- ac.debug("isUserControlled", tostring(player.isUserControlled))
+    -- ac.debug("isRemote", tostring(player.isRemote))
+
     local mySpeed = player.speedKmh or 0
     local now = os.clock()
 

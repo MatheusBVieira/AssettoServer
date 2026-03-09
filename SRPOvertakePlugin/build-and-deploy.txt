@@ -1,0 +1,26 @@
+== COMPILAR E ENVIAR PARA O SERVIDOR ==
+
+Rodar no PowerShell ou Prompt de Comando a partir da pasta do plugin:
+
+  cd "C:\Users\mathe\Downloads\Server asseto 2026\AssettoServer with overtake\SRPOvertakePlugin"
+  dotnet build -c Release && Copy-Item "bin\Release\net8.0\SRPOvertakePlugin.dll" -Destination "C:\Users\mathe\Downloads\Server asseto 2026\Server SRP\plugins\SRPOvertakePlugin\" -Force && Copy-Item "bin\Release\net8.0\lua" -Destination "C:\Users\mathe\Downloads\Server asseto 2026\Server SRP\plugins\SRPOvertakePlugin\" -Recurse -Force && Write-Host "Deploy concluido!"
+
+
+== PASSO A PASSO (separado) ==
+
+1) Compilar:
+   dotnet build -c Release
+
+2) Copiar DLL:
+   Copy-Item "bin\Release\net8.0\SRPOvertakePlugin.dll" -Destination "C:\Users\mathe\Downloads\Server asseto 2026\Server SRP\plugins\SRPOvertakePlugin\" -Force
+
+3) Copiar Lua:
+   Copy-Item "bin\Release\net8.0\lua" -Destination "C:\Users\mathe\Downloads\Server asseto 2026\Server SRP\plugins\SRPOvertakePlugin\" -Recurse -Force
+
+
+== PAGINAS DO PLUGIN ==
+
+  Leaderboard : http://localhost:8081/scores/html
+  Historico   : http://localhost:8081/scores/html/history
+  JSON scores : http://localhost:8081/scores
+  JSON history: http://localhost:8081/scores/history
